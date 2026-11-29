@@ -175,6 +175,8 @@ namespace FlukeEventView
         private volatile bool _isBusyWithCommand = false;
         private bool _initialSetupLoadedFromDevice = false;
         private bool _eventsDownloadedForCurrentSession = false;
+        private bool _suppressAutoDownloadOnTabSwitch = false;
+        private bool _isDownloading = false;
         private bool _suppressValidation = false;
         private System.Windows.Forms.Timer _scanTimer;
 
@@ -590,7 +592,18 @@ namespace FlukeEventView
             _btnDownloadEvents = new Button { Width = 165, Height = 26, BackColor = Color.LightGreen, Font = new Font(this.Font, FontStyle.Bold) };
             _btnDownloadEvents.Click += async (s, e) =>
             {
-                _mainTabs.SelectedTab = _tabEvents;
+                // Переход на вкладку событий сам по себе запускает автозагрузку (см. SelectedIndexChanged),
+                // поэтому на время переключения её подавляем — иначе выгрузка стартует дважды.
+                _suppressAutoDownloadOnTabSwitch = true;
+                try
+                {
+                    _mainTabs.SelectedTab = _tabEvents;
+                }
+                finally
+                {
+                    _suppressAutoDownloadOnTabSwitch = false;
+                }
+
                 await DownloadEventsFromDeviceAsync();
             };
             _toolBar.Items.Add(new ToolStripControlHost(_btnDownloadEvents));
@@ -687,7 +700,8 @@ namespace FlukeEventView
 
             _mainTabs.SelectedIndexChanged += async (s, e) =>
             {
-                if (_mainTabs.SelectedTab == _tabEvents && _isScanning && !_eventsDownloadedForCurrentSession)
+                if (!_suppressAutoDownloadOnTabSwitch
+                    && _mainTabs.SelectedTab == _tabEvents && _isScanning && !_eventsDownloadedForCurrentSession)
                 {
                     await DownloadEventsFromDeviceAsync();
                 }
@@ -2357,6 +2371,11 @@ namespace FlukeEventView
         {
             if (!_isScanning || _serialPort == null || !_serialPort.IsOpen) return;
 
+            // Защита от повторного запуска: выгрузку могут инициировать кнопка, меню и
+            // автозагрузка при переходе на вкладку событий.
+            if (_isDownloading) return;
+            _isDownloading = true;
+
             while (_isBusyWithCommand) await Task.Delay(30);
             _isBusyWithCommand = true;
             _btnDownloadEvents.Enabled = false;
@@ -2445,6 +2464,7 @@ namespace FlukeEventView
                 _btnDownloadEvents.Enabled = true;
                 _progressBar.Visible = false;
                 _isBusyWithCommand = false;
+                _isDownloading = false;
             }
         }
 
@@ -3024,8 +3044,15 @@ namespace FlukeEventView
             _pnlSummary.Controls.Add(_lblSummary);
             _pnlSummary.Controls.Add(_lblUnsavedMark);
             _tabEvents.Controls.Add(_pnlSummary);
-            _pnlSummary.BringToFront();
-            if (_pnlEventsFilter != null) _pnlEventsFilter.BringToFront();
+
+            // Порядок докинга на вкладке событий: сводка (самая верхняя полоса), затем панель
+            // фильтров, затем таблица — на всю оставшуюся высоту. В WinForms раньше докидывается
+            // контрол с большим индексом, а Fill-контрол должен иметь индекс 0, иначе он
+            // занимает всю площадь, и верхние полосы накрывают первые строки таблицы.
+            _tabEvents.Controls.SetChildIndex(_pnlSummary, _tabEvents.Controls.Count - 1);
+            if (_pnlEventsFilter != null)
+                _tabEvents.Controls.SetChildIndex(_pnlEventsFilter, _tabEvents.Controls.Count - 2);
+            _tabEvents.Controls.SetChildIndex(_gridEvents, 0);
 
             // --- Панель «Graph Setup» (вкладка Graphs) ---
             _pnlGraphSetup = new Panel

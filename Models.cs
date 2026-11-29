@@ -120,7 +120,11 @@ namespace FlukeEventView
             uint endTicks = (uint)((h[82] << 16) | (h[83] << 8) | h[84]);
             if (endTicks == 0 || endTicks > s.ElapsedTicks) endTicks = s.ElapsedTicks;
 
-            s.StartTime = nowTime.AddSeconds(-(s.ElapsedTicks * 8.0));
+            // Счётчик наработки прибора считает ЗАВЕРШЁННЫЕ 8-секундные тики, поэтому реально
+            // прошло от U*8 до (U+1)*8 секунд. Берём середину интервала (+0,5 тика) — так метки
+            // событий совпадают с оригинальным EventView (проверено: импульс 133°, +120 Vp
+            // оригинал показывает 12:52:48, снимок тика даёт ту же секунду).
+            s.StartTime = nowTime.AddSeconds(-((s.ElapsedTicks + 0.5) * 8.0));
             s.EndTime = s.StartTime.AddSeconds(endTicks * 8.0);
 
             byte b51 = h[51];

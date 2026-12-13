@@ -429,7 +429,10 @@ namespace FlukeEventView
                     string sign = (type == 0x01) ? "-" : "+";
                     int count = b[2] > 0 ? b[2] : 1;
                     int phaseTicks = (b[3] << 8) | b[4];
-                    int deg = (int)Math.Floor((phaseTicks / ticksPerDeg) + 0.625);
+                    // Документированная формула: градусы = round(ticks / (1152/360) + 0.625).
+                    // Раньше здесь стоял Math.Floor, из-за чего угол занижался на 1° на границах
+                    // (пример прибора F28045: 148 тиков → 46.25° + 0.625 → 47°, а не 46°).
+                    int deg = (int)Math.Round((phaseTicks / ticksPerDeg) + 0.625, MidpointRounding.AwayFromZero);
 
                     r.Category = EventCategory.HnTransient;
                     r.IsTransient = true;
@@ -450,7 +453,7 @@ namespace FlukeEventView
                     string ngSign = (type == 0x03) ? "-" : "+";
                     int ngCount = b[2] > 0 ? b[2] : 1;
                     int ngTicks = (b[3] << 8) | b[4];
-                    int ngDeg = (int)Math.Floor((ngTicks / ticksPerDeg) + 0.625);
+                    int ngDeg = (int)Math.Round((ngTicks / ticksPerDeg) + 0.625, MidpointRounding.AwayFromZero);
 
                     r.Category = EventCategory.NgTransient;
                     r.IsTransient = true;

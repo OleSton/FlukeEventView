@@ -177,6 +177,7 @@ namespace FlukeEventView
         private bool _eventsDownloadedForCurrentSession = false;
         private bool _suppressAutoDownloadOnTabSwitch = false;
         private bool _isDownloading = false;
+        private bool _garbageHeaderDetected = false;
         private bool _suppressValidation = false;
         private System.Windows.Forms.Timer _scanTimer;
 
@@ -2425,7 +2426,17 @@ namespace FlukeEventView
                     for (int blk = 0; blk < blocksNeeded; blk++)
                     {
                         byte[] block256 = RequestEventBlock256((byte)blk);
-                        if (block256 != null) eventBuffer.AddRange(block256);
+
+                        // Прибор отвечает только в пределах своей памяти. Пустой или неполный
+                        // блок означает конец данных (например, мусорный указатель событий) —
+                        // останавливаемся, а не ждём таймаут на каждом следующем блоке.
+                        if (block256 == null || block256.Length < 256)
+                        {
+                            LogMessage($"Block {blk}: no data — end of recorder memory (got {block256?.Length ?? 0} bytes).");
+                            break;
+                        }
+
+                        eventBuffer.AddRange(block256);
 
                         int pct = ((blk + 1) * 100) / Math.Max(1, blocksNeeded);
                         Invoke(new Action(() =>
@@ -2712,13 +2723,54 @@ namespace FlukeEventView
                 _suppressValidation = false;
             }
 
-            SetSafeNum(_numHnSwell, s.HnSwell);
-            SetSafeNum(_numHnSag, s.HnSag);
-            SetSafeNum(_numHnTransient, s.HnImpulse);
-            SetSafeNum(_numNgSwell, (decimal)s.NgSurge);
-            SetSafeNum(_numNgTransient, s.NgImpulse);
-            SetSafeNum(_numMaxFreq, (decimal)s.MaxFreq);
-            SetSafeNum(_numMinFreq, (decimal)s.MinFreq);
+            // Показываем значения как есть, даже если прибор вернул мусор: молча подставлять
+            // «правдоподобные» числа хуже, чем показать 354 В и предупредить о повреждении данных.
+            var problems = new List<string>();
+            CheckThreshold(_numHnSwell, s.HnSwell, T("Всплеск H-N", "H-N swell"), "В", problems);
+            CheckThreshold(_numHnSag, s.HnSag, T("Просадка H-N", "H-N sag"), "В", problems);
+            CheckThreshold(_numHnTransient, s.HnImpulse, T("Импульс H-N", "H-N transient"), "Вп", problems);
+            CheckThreshold(_numNgSwell, (decimal)s.NgSurge, T("Всплеск N-G", "N-G swell"), "В", problems);
+            CheckThreshold(_numNgTransient, s.NgImpulse, T("Импульс N-G", "N-G transient"), "Вп", problems);
+            CheckThreshold(_numMinFreq, (decimal)s.MinFreq, T("Мин. частота", "Min frequency"), "Гц", problems);
+            CheckThreshold(_numMaxFreq, (decimal)s.MaxFreq, T("Макс. частота", "Max frequency"), "Гц", problems);
+
+            _garbageHeaderDetected = problems.Count > 0 || s.StoredEventCount >= 4000;
+
+            if (problems.Count > 0)
+            {
+                string msg = T(
+                    $"ВНИМАНИЕ: прибор вернул уставки вне допустимых диапазонов — {string.Join("; ", problems)}. Похоже на повреждённые данные (севшая батарея).",
+                    $"WARNING: recorder returned setup values outside valid ranges — {string.Join("; ", problems)}. Looks like corrupted data (dead battery).");
+                _lblStatus.Text = msg;
+                LogMessage(msg);
+            }
+
+            if (_pnlGarbage != null)
+                _pnlGarbage.Visible = _garbageHeaderDetected;
+
+            if (_lblGarbageWarning != null)
+            {
+                if (_garbageHeaderDetected)
+                {
+                    string raw = T(
+                        $"Данные прибора повреждены (мусор в памяти): Swell {s.HnSwell} В, Sag {s.HnSag} В, импульс {s.HnImpulse} Вп, N-G {s.NgSurge} / {s.NgImpulse} Вп, частота {s.MinFreq}…{s.MaxFreq} Гц, событий в памяти {s.StoredEventCount}.",
+                        $"Recorder data is corrupted (garbage in memory): swell {s.HnSwell} V, sag {s.HnSag} V, transient {s.HnImpulse} Vp, N-G {s.NgSurge} / {s.NgImpulse} Vp, frequency {s.MinFreq}…{s.MaxFreq} Hz, events in memory {s.StoredEventCount}.");
+                    _lblGarbageWarning.Text = raw;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Записывает уставку в поле контрола и отмечает в списке, если значение выходит
+        /// за штатный диапазон (мусорный заголовок прибора).
+        /// </summary>
+        private void CheckThreshold(NumericUpDown n, decimal value, string title, string unit, List<string> problems)
+        {
+            if (n == null) return;
+            if (value < n.Minimum || value > n.Maximum)
+                problems.Add($"{title} = {value:0.#} {unit} ({T("штатно", "valid")} {n.Minimum:0.#}…{n.Maximum:0.#})");
+
+            SetSafeNum(n, value);
         }
 
         private void UpdateRealtimeAndInfoPanels(SiteData s)
@@ -2836,6 +2888,8 @@ namespace FlukeEventView
         private Button _btnApplyPreset;
         private Panel _pnlPreset;
         private Label _lblPresetNote;
+        private Panel _pnlGarbage;
+        private Label _lblGarbageWarning;
 
         private sealed class ThresholdPreset
         {
@@ -3305,6 +3359,29 @@ namespace FlukeEventView
             };
 
             _pnlPreset.Controls.AddRange(new Control[] { _lblPreset, _cmbPreset, _btnApplyPreset, _lblPresetNote });
+
+            // Полоса предупреждения о повреждённых данных прибора (показывается только при мусоре).
+            _pnlGarbage = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 22,
+                Padding = new Padding(8, 2, 8, 2),
+                BackColor = Color.FromArgb(255, 232, 232),
+                Visible = false
+            };
+            _lblGarbageWarning = new Label
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("MS Sans Serif", 8.25f, FontStyle.Bold),
+                ForeColor = Color.Firebrick
+            };
+            _pnlGarbage.Controls.Add(_lblGarbageWarning);
+
+            // Порядок: сначала панель предупреждения, затем полоса профилей — при докинге
+            // полоса профилей окажется сверху, предупреждение под ней.
+            _tabStatus.Controls.Add(_pnlGarbage);
             _tabStatus.Controls.Add(_pnlPreset);
             // Панель добавлена последней, поэтому докинг применяется к ней первой:
             // она занимает верхнюю полосу, а SplitContainer ниже получает оставшуюся высоту.

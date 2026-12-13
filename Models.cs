@@ -164,16 +164,23 @@ namespace FlukeEventView
             s.SerialNumber = (h[52] << 8) | h[53];
 
             int ptrBytes = (h[54] << 8) | h[55];
-            if (h[50] != 0)
-            {
-                s.IsMemoryFull = true;
-                s.StoredEventCount = 4000;
-            }
-            else
-            {
-                s.IsMemoryFull = false;
-                s.StoredEventCount = ptrBytes / 8;
-            }
+
+            // Ёмкость буфера прибора: слово в байтах 17-18 задано в 256-байтных блоках.
+            // Без этого ограничения мусорный указатель (например, 33528 байт = 4191 событие)
+            // заставлял программу запрашивать блоки за пределами памяти, и прибор замолкал.
+            int bufferWords = (h[18] << 8) | h[17];
+            int bufferBytes = bufferWords > 0 ? bufferWords * 256 : 32000;
+            // VR101 имеет фиксированную память на 4000 событий (32000 байт). Мусорное слово
+            // буфера (например, 0x0FFF * 256) иначе дало бы ёмкость в сотни тысяч событий.
+            if (bufferBytes < 800 || bufferBytes > 32000) bufferBytes = 32000;
+            int capacityEvents = Math.Max(1, bufferBytes / 8);
+
+            int count = h[50] != 0 ? capacityEvents : ptrBytes / 8;
+            if (count > capacityEvents) count = capacityEvents;
+            if (count < 0) count = 0;
+
+            s.IsMemoryFull = h[50] != 0 || ptrBytes / 8 >= capacityEvents;
+            s.StoredEventCount = count;
 
             if (s.StoredEventCount > 0)
             {
@@ -205,7 +212,9 @@ namespace FlukeEventView
             {
                 byte[] b = new byte[8];
                 Array.Copy(rawBuffer, i * 8, b, 0, 8);
-                if (b[0] == 0xFF || b[0] == 0x00) continue;
+                // Пустые слоты (0x00/0xFF) больше не пропускаем: счётчик событий уже ограничен
+                // ёмкостью буфера, а оригинальный EventView показывает все записи. Иначе при
+                // повреждённом заголовке число событий занижалось (3108 вместо 4000).
                 Events.Add(EventRecord.Decode(b, i + 1, StartTime, Is220V, Is50Hz, NgScale025, false));
             }
         }
